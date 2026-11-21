@@ -6,6 +6,8 @@
 
 struct input_state;
 
+typedef int (*macro_action_fn)(struct input_state *, void *);
+
 typedef struct {
   unsigned int key;
   bool active;
@@ -15,7 +17,8 @@ typedef struct {
 typedef struct {
   unsigned int key;
   int value_to_trigger;
-  int (*action)(struct input_state *);
+  macro_action_fn action;
+  void *ctx;
 } MacroEvent;
 
 typedef struct {
@@ -48,7 +51,7 @@ struct input_state {
 
 typedef int (*mode_setup_fn)(struct input_state *state);
 
-int input_stop_action(struct input_state *state);
+int input_stop_action(struct input_state *state, void *ctx);
 int run_mode(const char *keyboard_device_path, mode_setup_fn setup,
              bool use_absolute_pointer);
 int virtual_keyboard_override(const char *physical_keyboard_device_path,

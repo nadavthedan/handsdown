@@ -100,30 +100,34 @@ static int focus_quadrant(struct input_state *state, bool right, bool bottom) {
   return 0;
 }
 
-static int focus_top_left_split(struct input_state *state) {
+static int focus_top_left_split(struct input_state *state, void *ctx) {
+  (void)ctx;
   return focus_quadrant(state, false, false);
 }
 
-static int focus_top_right_split(struct input_state *state) {
+static int focus_top_right_split(struct input_state *state, void *ctx) {
+  (void)ctx;
   return focus_quadrant(state, true, false);
 }
 
-static int focus_bottom_left_split(struct input_state *state) {
+static int focus_bottom_left_split(struct input_state *state, void *ctx) {
+  (void)ctx;
   return focus_quadrant(state, false, true);
 }
 
-static int focus_bottom_right_split(struct input_state *state) {
+static int focus_bottom_right_split(struct input_state *state, void *ctx) {
+  (void)ctx;
   return focus_quadrant(state, true, true);
 }
 
 static int setup_grid_mode(struct input_state *state) {
   static const MacroEvent macros[] = {
-      {KEY_F, 1, focus_top_left_split},
-      {KEY_J, 1, focus_top_right_split},
-      {KEY_D, 1, focus_bottom_left_split},
-      {KEY_K, 1, focus_bottom_right_split},
-      {KEY_CAPSLOCK, 1, input_stop_action},
-      {KEY_ESC, 1, input_stop_action},
+      {KEY_F, 1, focus_top_left_split, NULL},
+      {KEY_J, 1, focus_top_right_split, NULL},
+      {KEY_D, 1, focus_bottom_left_split, NULL},
+      {KEY_K, 1, focus_bottom_right_split, NULL},
+      {KEY_CAPSLOCK, 1, input_stop_action, NULL},
+      {KEY_ESC, 1, input_stop_action, NULL},
   };
 
   for (size_t i = 0; i < sizeof macros / sizeof macros[0]; i++)

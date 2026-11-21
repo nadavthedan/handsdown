@@ -98,8 +98,8 @@ static int setup_free_mode(struct input_state *state) {
       {KEY_L, false, scroll_right_action},
   };
   static const MacroEvent macros[] = {
-      {KEY_ESC, 1, input_stop_action},
-      {KEY_CAPSLOCK, 1, input_stop_action},
+      {KEY_ESC, 1, input_stop_action, NULL},
+      {KEY_CAPSLOCK, 1, input_stop_action, NULL},
   };
   static const ButtonEvent buttons[] = {
       {KEY_SPACE, BTN_LEFT},

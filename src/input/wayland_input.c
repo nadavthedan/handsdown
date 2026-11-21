@@ -1,6 +1,7 @@
 #include "input.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/input-event-codes.h>
 #include <linux/input.h>
 #include <math.h>
 #include <poll.h>
@@ -38,8 +39,9 @@ int emit(unsigned int type, unsigned int code, int value) {
 }
 int sync_output(void) { return emit(EV_SYN, SYN_REPORT, 0); }
 
-int input_stop_action(struct input_state *state) {
+int input_stop_action(struct input_state *state, void *ctx) {
   (void)state;
+  (void)ctx;
   stop_virtual_keyboard_override();
   return 0;
 }
@@ -443,7 +445,8 @@ static bool execute_macro_actions(const struct input_event *event,
   if (index < 0)
     return false;
 
-  return state->events->macro_events->data[index].action(state) >= 0;
+  MacroEvent *macro = &state->events->macro_events->data[index];
+  return macro->action(state, macro->ctx) >= 0;
 }
 
 static bool toggle_modifiers(const struct input_event *event,
