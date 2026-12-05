@@ -14,6 +14,7 @@
 
 #define PERCENT 100.0
 #define REQUEST_TIMEOUT_MS 1000
+#define MONITOR_SETTLE_MS 100
 
 static GtkWidget *overlay_window;
 static gint overlay_ready;
@@ -513,14 +514,36 @@ int overlay_wait_ready(int timeout_ms) {
   struct timespec deadline;
   set_deadline(&deadline, timeout_ms);
 
+  bool geometry_seen = false;
+  struct timespec monitor_settle_deadline = {0};
+  int last_monitor_x = 0;
+  int last_monitor_y = 0;
+
   for (;;) {
     if (g_atomic_int_get(&overlay_ready)) {
       struct overlay_snapshot snapshot;
       struct overlay_request *request = new_request(read_snapshot);
       if (submit_request(request, &snapshot) == 0 &&
           snapshot.geometry.width_px > 0 &&
-          snapshot.geometry.height_px > 0)
-        return 0;
+          snapshot.geometry.height_px > 0) {
+        if (!geometry_seen ||
+            snapshot.geometry.window_monitor_x != last_monitor_x ||
+            snapshot.geometry.window_monitor_y != last_monitor_y) {
+          geometry_seen = true;
+          last_monitor_x = snapshot.geometry.window_monitor_x;
+          last_monitor_y = snapshot.geometry.window_monitor_y;
+          set_deadline(&monitor_settle_deadline, MONITOR_SETTLE_MS);
+        } else {
+          struct timespec now;
+          clock_gettime(CLOCK_REALTIME, &now);
+          if (now.tv_sec > monitor_settle_deadline.tv_sec ||
+              (now.tv_sec == monitor_settle_deadline.tv_sec &&
+               now.tv_nsec >= monitor_settle_deadline.tv_nsec))
+            return 0;
+        }
+      } else {
+        geometry_seen = false;
+      }
     }
 
     struct timespec now;
