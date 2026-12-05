@@ -78,15 +78,16 @@ struct overlay_snapshot {
   struct overlay_pointer_position pointer;
 };
 
+typedef int (*overlay_pointer_move_fn)(void *ctx, double local_x,
+                                       double local_y);
+
 int overlay_create(struct overlay_state *options);
+int overlay_wait_ready(int timeout_ms);
 void overlay_redraw(void);
 void overlay_stop(void);
-int overlay_pointer_tracking_start(void);
-int overlay_pointer_tracking_stop(void);
-uint64_t overlay_pointer_arm_motion(void);
-bool overlay_pointer_wait_for_position(uint64_t token, double expected_x_px,
-                                       double expected_y_px,
-                                       double tolerance_px, int timeout_ms);
+bool overlay_pointer_probe(overlay_pointer_move_fn move, void *ctx,
+                           double local_x, double local_y,
+                           double tolerance_px, int timeout_ms);
 int overlay_snapshot(struct overlay_snapshot *out);
 
 #endif

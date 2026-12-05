@@ -24,6 +24,7 @@
 #define POINTER_CALIBRATION_RETRY_DELAY_MS 300
 #define KEY_RELEASE_TIMEOUT_MS 2000
 #define KEY_POLL_INTERVAL_MS 10
+#define OVERLAY_READY_TIMEOUT_MS 2000
 
 static struct libevdev_uinput *virtual_device;
 static struct libevdev_uinput *absolute_pointer_device;
@@ -37,6 +38,27 @@ static void on_signal(int sig) {
 int emit(unsigned int type, unsigned int code, int value) {
   return libevdev_uinput_write_event(virtual_device, type, code, value);
 }
+
+int input_click(enum CLICK_TYPE click) {
+  if (emit(EV_REL, REL_X, 1) < 0 || sync_output() < 0)
+    return -1;
+  if (emit(EV_REL, REL_X, -1) < 0 || sync_output() < 0)
+    return -1;
+  if (emit(EV_KEY, click, 1) < 0 || sync_output() < 0)
+    return -1;
+  if (emit(EV_KEY, click, 0) < 0 || sync_output() < 0)
+    return -1;
+  return 0;
+}
+
+int refresh_pointer(void) {
+  if (emit(EV_REL, REL_X, 1) < 0 || sync_output() < 0)
+    return -1;
+  if (emit(EV_REL, REL_X, -1) < 0 || sync_output() < 0)
+    return -1;
+  return 0;
+}
+
 int sync_output(void) { return emit(EV_SYN, SYN_REPORT, 0); }
 
 int input_stop_action(struct input_state *state, void *ctx) {
@@ -163,31 +185,39 @@ static bool pointer_position_matches(const struct overlay_pointer_position *p,
          fabs(p->y_px - y) <= POINTER_POSITION_TOLERANCE_PX;
 }
 
-static int probe_pointer_mapping(const struct overlay_geometry *geometry,
-                                 enum pointer_mapping_mode mapping,
-                                 double local_x, double local_y,
-                                 bool force_motion) {
-  double normalized_x, normalized_y;
-  uint64_t token = overlay_pointer_arm_motion();
+struct probe_ctx {
+  const struct overlay_geometry *geometry;
+  enum pointer_mapping_mode mapping;
+  bool force_motion;
+};
 
-  if (force_motion) {
+static int probe_move(void *data, double local_x, double local_y) {
+  struct probe_ctx *ctx = data;
+  double normalized_x, normalized_y;
+
+  if (ctx->force_motion) {
     double nudge_x = local_x + POINTER_NUDGE_PX;
-    if (nudge_x > geometry->width_px)
+    if (nudge_x > ctx->geometry->width_px)
       nudge_x = local_x - POINTER_NUDGE_PX;
-    local_to_normalized_position(geometry, mapping, nudge_x, local_y,
-                                 &normalized_x, &normalized_y);
+    local_to_normalized_position(ctx->geometry, ctx->mapping, nudge_x,
+                                 local_y, &normalized_x, &normalized_y);
     if (absolute_pointer_move(normalized_x, normalized_y) < 0)
       return -1;
   }
 
-  local_to_normalized_position(geometry, mapping, local_x, local_y,
+  local_to_normalized_position(ctx->geometry, ctx->mapping, local_x, local_y,
                                &normalized_x, &normalized_y);
-  if (absolute_pointer_move(normalized_x, normalized_y) < 0)
-    return -1;
+  return absolute_pointer_move(normalized_x, normalized_y);
+}
 
-  return overlay_pointer_wait_for_position(token, local_x, local_y,
-                                           POINTER_POSITION_TOLERANCE_PX,
-                                           POINTER_MOVE_TIMEOUT_MS)
+static int probe_pointer_mapping(const struct overlay_geometry *geometry,
+                                 enum pointer_mapping_mode mapping,
+                                 double local_x, double local_y,
+                                 bool force_motion) {
+  struct probe_ctx ctx = {geometry, mapping, force_motion};
+  return overlay_pointer_probe(probe_move, &ctx, local_x, local_y,
+                               POINTER_POSITION_TOLERANCE_PX,
+                               POINTER_MOVE_TIMEOUT_MS)
              ? 0
              : -1;
 }
@@ -227,30 +257,17 @@ int pointer_input_move_to_overlay_percent(double x_percent, double y_percent) {
   const struct overlay_geometry *geometry = &snapshot.geometry;
   double local_x = geometry->width_px * x_percent / 100.0;
   double local_y = geometry->height_px * y_percent / 100.0;
-  bool force_motion =
-      pointer_position_matches(&snapshot.pointer, local_x, local_y);
 
-  if (overlay_pointer_tracking_start() < 0) {
-    fprintf(stderr, "Could not start pointer tracking\n");
-    return -1;
-  }
-
-  int result;
   if (active_pointer_mapping == POINTER_MAP_UNKNOWN) {
-    result =
-        calibrate_pointer_mapping(geometry, local_x, local_y, force_motion);
-  } else if (probe_pointer_mapping(geometry, active_pointer_mapping, local_x,
-                                   local_y, force_motion) == 0) {
-    result = 0;
-  } else {
-    active_pointer_mapping = POINTER_MAP_UNKNOWN;
-    result =
-        calibrate_pointer_mapping(geometry, local_x, local_y, force_motion);
+    bool force_motion =
+        pointer_position_matches(&snapshot.pointer, local_x, local_y);
+    return calibrate_pointer_mapping(geometry, local_x, local_y, force_motion);
   }
 
-  if (overlay_pointer_tracking_stop() < 0)
-    result = -1;
-  return result;
+  double normalized_x, normalized_y;
+  local_to_normalized_position(geometry, active_pointer_mapping, local_x,
+                               local_y, &normalized_x, &normalized_y);
+  return absolute_pointer_move(normalized_x, normalized_y);
 }
 
 void pointer_input_destroy(void) {
@@ -520,7 +537,7 @@ static void input_state_destroy(struct input_state *state) {
 }
 
 int run_mode(const char *keyboard_device_path, mode_setup_fn setup,
-             bool use_absolute_pointer) {
+             mode_ready_fn ready, bool use_absolute_pointer) {
   struct input_state *state = calloc(1, sizeof *state);
   if (!state)
     return -1;
@@ -557,6 +574,13 @@ int run_mode(const char *keyboard_device_path, mode_setup_fn setup,
     if (use_absolute_pointer)
       pointer_input_destroy();
     goto fail;
+  }
+
+  if (ready) {
+    if (overlay_wait_ready(OVERLAY_READY_TIMEOUT_MS) < 0)
+      fprintf(stderr, "Timed out waiting for overlay\n");
+    else if (ready(state) < 0)
+      fprintf(stderr, "Mode ready action failed\n");
   }
 
   if (virtual_keyboard_override(keyboard_device_path, state) != 0)

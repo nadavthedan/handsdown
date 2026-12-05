@@ -5,6 +5,7 @@
 #include <linux/input-event-codes.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <unistd.h>
 
 static void create_grid_rect(OverlayRectArray *rects, double min_x_percent,
                              double min_y_percent, double max_x_percent,
@@ -97,7 +98,7 @@ static int focus_quadrant(struct input_state *state, bool right, bool bottom) {
       last_rect.p.y_percent + (bottom ? last_rect.height_percent : half_height);
 
   focus_split(overlay, min_x, min_y, max_x, max_y);
-  return 0;
+  return refresh_pointer();
 }
 
 static int focus_top_left_split(struct input_state *state, void *ctx) {
@@ -120,6 +121,24 @@ static int focus_bottom_right_split(struct input_state *state, void *ctx) {
   return focus_quadrant(state, true, true);
 }
 
+static int input_click_action(struct input_state *state, void *ctx) {
+  (void)ctx, (void)state;
+  return input_click(left_click);
+}
+
+static int input_finish_action(struct input_state *state, void *ctx) {
+  (void)ctx, (void)state;
+  if (input_click(left_click) < 0)
+    return -1;
+  stop_virtual_keyboard_override();
+  return 0;
+}
+
+static int grid_mode_ready(struct input_state *state) {
+  (void)state;
+  return pointer_input_move_to_overlay_percent(50.0, 50.0);
+}
+
 static int setup_grid_mode(struct input_state *state) {
   static const MacroEvent macros[] = {
       {KEY_F, 1, focus_top_left_split, NULL},
@@ -128,6 +147,8 @@ static int setup_grid_mode(struct input_state *state) {
       {KEY_K, 1, focus_bottom_right_split, NULL},
       {KEY_CAPSLOCK, 1, input_stop_action, NULL},
       {KEY_ESC, 1, input_stop_action, NULL},
+      {KEY_SPACE, 1, input_click_action, NULL},
+      {KEY_ENTER, 1, input_finish_action, NULL},
   };
 
   for (size_t i = 0; i < sizeof macros / sizeof macros[0]; i++)
@@ -142,5 +163,5 @@ static int setup_grid_mode(struct input_state *state) {
 }
 
 int grid_mode_four_way_rec_split(void) {
-  return run_mode("/dev/input/event3", setup_grid_mode, true);
+  return run_mode("/dev/input/event3", setup_grid_mode, grid_mode_ready, true);
 }

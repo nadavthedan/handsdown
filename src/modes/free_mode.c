@@ -123,5 +123,5 @@ static int setup_free_mode(struct input_state *state) {
 }
 
 int free_mode(void) {
-  return run_mode("/dev/input/event3", setup_free_mode, false);
+  return run_mode("/dev/input/event3", setup_free_mode, NULL, false);
 }

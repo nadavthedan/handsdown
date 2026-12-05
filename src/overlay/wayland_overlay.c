@@ -382,17 +382,7 @@ static int submit_pointer_tracking(bool enabled) {
   return wait_for_capture_commit();
 }
 
-static int set_pointer_tracking(bool enabled) {
-  if (submit_pointer_tracking(enabled) == 0)
-    return 0;
-  submit_pointer_tracking(false);
-  return -1;
-}
-
-int overlay_pointer_tracking_start(void) { return set_pointer_tracking(true); }
-int overlay_pointer_tracking_stop(void) { return set_pointer_tracking(false); }
-
-uint64_t overlay_pointer_arm_motion(void) {
+static uint64_t overlay_pointer_arm_motion(void) {
   pthread_mutex_lock(&observed_pointer.mutex);
   uint64_t token = observed_pointer.sequence;
   pthread_mutex_unlock(&observed_pointer.mutex);
@@ -405,9 +395,11 @@ static bool within_position_tolerance(double value, double expected,
   return (difference < 0 ? -difference : difference) <= tolerance;
 }
 
-bool overlay_pointer_wait_for_position(uint64_t token, double expected_x_px,
-                                       double expected_y_px,
-                                       double tolerance_px, int timeout_ms) {
+static bool overlay_pointer_wait_for_position(uint64_t token,
+                                              double expected_x_px,
+                                              double expected_y_px,
+                                              double tolerance_px,
+                                              int timeout_ms) {
   struct timespec deadline;
   set_deadline(&deadline, timeout_ms);
 
@@ -425,6 +417,22 @@ bool overlay_pointer_wait_for_position(uint64_t token, double expected_x_px,
   }
   pthread_mutex_unlock(&observed_pointer.mutex);
   return true;
+}
+
+bool overlay_pointer_probe(overlay_pointer_move_fn move, void *ctx,
+                           double local_x, double local_y,
+                           double tolerance_px, int timeout_ms) {
+  if (submit_pointer_tracking(true) < 0)
+    return false;
+
+  uint64_t token = overlay_pointer_arm_motion();
+  bool observed = false;
+  if (move(ctx, local_x, local_y) == 0)
+    observed = overlay_pointer_wait_for_position(
+        token, local_x, local_y, tolerance_px, timeout_ms);
+
+  submit_pointer_tracking(false);
+  return observed;
 }
 
 static void read_geometry(struct overlay_geometry *out) {
@@ -499,4 +507,29 @@ static int read_snapshot(void *data) {
 int overlay_snapshot(struct overlay_snapshot *out) {
   struct overlay_request *request = new_request(read_snapshot);
   return submit_request(request, out);
+}
+
+int overlay_wait_ready(int timeout_ms) {
+  struct timespec deadline;
+  set_deadline(&deadline, timeout_ms);
+
+  for (;;) {
+    if (g_atomic_int_get(&overlay_ready)) {
+      struct overlay_snapshot snapshot;
+      struct overlay_request *request = new_request(read_snapshot);
+      if (submit_request(request, &snapshot) == 0 &&
+          snapshot.geometry.width_px > 0 &&
+          snapshot.geometry.height_px > 0)
+        return 0;
+    }
+
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (now.tv_sec > deadline.tv_sec ||
+        (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec))
+      return -1;
+
+    struct timespec pause = {0, 5000000L};
+    nanosleep(&pause, NULL);
+  }
 }

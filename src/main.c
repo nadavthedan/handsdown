@@ -6,8 +6,8 @@
 int main(void) {
   printf("This is handsdown the best tool!\n");
   // free_mode();
-  // grid_mode_four_way_rec_split();
-  mode_grid_large();
+  grid_mode_four_way_rec_split();
+  // mode_grid_large();
 
   printf("INFO: exiting cleanly...\n");
   // input_destroy(fd);
