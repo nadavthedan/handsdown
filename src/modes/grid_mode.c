@@ -163,5 +163,5 @@ static int setup_grid_mode(struct input_state *state) {
 }
 
 int grid_mode_four_way_rec_split(void) {
-  return run_mode("/dev/input/event3", setup_grid_mode, grid_mode_ready, true);
+  return run_mode(setup_grid_mode, grid_mode_ready, true);
 }

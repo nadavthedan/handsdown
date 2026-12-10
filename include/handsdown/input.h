@@ -54,10 +54,9 @@ typedef int (*mode_setup_fn)(struct input_state *state);
 typedef int (*mode_ready_fn)(struct input_state *state);
 
 int input_stop_action(struct input_state *state, void *ctx);
-int run_mode(const char *keyboard_device_path, mode_setup_fn setup,
-             mode_ready_fn ready, bool use_absolute_pointer);
-int virtual_keyboard_override(const char *physical_keyboard_device_path,
-                              struct input_state *state);
+int run_mode(mode_setup_fn setup, mode_ready_fn ready,
+             bool use_absolute_pointer);
+int virtual_keyboard_override(struct input_state *state);
 int emit(unsigned int type, unsigned int code, int value);
 int sync_output(void);
 int pointer_input_init(void);

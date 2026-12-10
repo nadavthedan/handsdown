@@ -1,4 +1,5 @@
 #include "input.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input-event-codes.h>
@@ -9,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -308,6 +310,45 @@ static int button_event_index(unsigned int code, ButtonEventArray *events) {
   return -1;
 }
 
+struct keyboard_device {
+  int fd;
+  struct libevdev *dev;
+  bool grabbed;
+};
+
+static void close_keyboard_device(struct keyboard_device *kbd) {
+  if (!kbd)
+    return;
+  if (kbd->grabbed && kbd->dev)
+    libevdev_grab(kbd->dev, LIBEVDEV_UNGRAB);
+  if (kbd->dev)
+    libevdev_free(kbd->dev);
+  if (kbd->fd >= 0)
+    close(kbd->fd);
+  kbd->dev = NULL;
+  kbd->fd = -1;
+  kbd->grabbed = false;
+}
+
+static bool is_handsdown_device(struct libevdev *dev) {
+  const char *name = libevdev_get_name(dev);
+  return name && strstr(name, "handsdown") != NULL;
+}
+
+static bool is_keyboard_device(struct libevdev *dev) {
+  if (!libevdev_has_event_type(dev, EV_KEY))
+    return false;
+  if (is_handsdown_device(dev))
+    return false;
+
+  bool has_letters = libevdev_has_event_code(dev, EV_KEY, KEY_A) &&
+                     libevdev_has_event_code(dev, EV_KEY, KEY_Z);
+  bool has_common = libevdev_has_event_code(dev, EV_KEY, KEY_ENTER) ||
+                    libevdev_has_event_code(dev, EV_KEY, KEY_SPACE) ||
+                    libevdev_has_event_code(dev, EV_KEY, KEY_ESC);
+  return has_letters && has_common;
+}
+
 static int any_key_down(int fd, bool *down) {
   unsigned char keys[(KEY_CNT + 7) / 8];
 
@@ -350,19 +391,23 @@ static int drain_events(struct libevdev *input) {
   }
 }
 
-static int wait_for_keys_released(int keyboard_fd, struct libevdev *input,
-                                  int timeout_ms) {
-  struct pollfd pfd = {.fd = keyboard_fd, .events = POLLIN};
+static int wait_for_keys_released(const struct keyboard_device *keyboards,
+                                  size_t count, int timeout_ms) {
   int waited = 0;
 
   for (;;) {
-    bool down;
-    if (any_key_down(keyboard_fd, &down) < 0) {
-      fprintf(stderr, "EVIOCGKEY: %s\n", strerror(errno));
-      return -1;
+    bool any_down = false;
+    for (size_t i = 0; i < count; i++) {
+      bool down = false;
+      if (any_key_down(keyboards[i].fd, &down) < 0) {
+        fprintf(stderr, "EVIOCGKEY: %s\n", strerror(errno));
+        return -1;
+      }
+      if (down)
+        any_down = true;
     }
 
-    if (!down)
+    if (!any_down)
       break;
 
     if (waited >= timeout_ms) {
@@ -370,57 +415,174 @@ static int wait_for_keys_released(int keyboard_fd, struct libevdev *input,
       return -ETIMEDOUT;
     }
 
-    int rc = drain_events(input);
-    if (rc < 0) {
-      fprintf(stderr, "Could not drain input events: %s\n", strerror(-rc));
-      return rc;
+    for (size_t i = 0; i < count; i++) {
+      int rc = drain_events(keyboards[i].dev);
+      if (rc < 0) {
+        fprintf(stderr, "Could not drain input events: %s\n", strerror(-rc));
+        return rc;
+      }
     }
 
-    int pr = poll(&pfd, 1, KEY_POLL_INTERVAL_MS);
+    struct pollfd *pfds = calloc(count, sizeof *pfds);
+    if (!pfds)
+      return -ENOMEM;
+    for (size_t i = 0; i < count; i++) {
+      pfds[i].fd = keyboards[i].fd;
+      pfds[i].events = POLLIN;
+    }
+    int pr = poll(pfds, count, KEY_POLL_INTERVAL_MS);
+    free(pfds);
     if (pr < 0 && errno != EINTR) {
       fprintf(stderr, "poll: %s\n", strerror(errno));
-      return -1;
-    }
-
-    if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-      fprintf(stderr, "Keyboard device disconnected or errored\n");
       return -1;
     }
 
     waited += KEY_POLL_INTERVAL_MS;
   }
 
-  return drain_events(input);
+  for (size_t i = 0; i < count; i++) {
+    int rc = drain_events(keyboards[i].dev);
+    if (rc < 0)
+      return rc;
+  }
+  return 0;
 }
 
-static int grab_keyboard(int keyboard_fd, struct libevdev *input) {
+static int grab_keyboards(struct keyboard_device *keyboards, size_t count) {
   for (;;) {
-    int rc = wait_for_keys_released(keyboard_fd, input, KEY_RELEASE_TIMEOUT_MS);
+    int rc = wait_for_keys_released(keyboards, count, KEY_RELEASE_TIMEOUT_MS);
     if (rc < 0)
       return rc;
 
-    rc = libevdev_grab(input, LIBEVDEV_GRAB);
-    if (rc < 0) {
-      fprintf(stderr, "EVIOCGRAB: %s\n", strerror(-rc));
-      return rc;
+    for (size_t i = 0; i < count; i++) {
+      rc = libevdev_grab(keyboards[i].dev, LIBEVDEV_GRAB);
+      if (rc < 0) {
+        fprintf(stderr, "EVIOCGRAB: %s\n", strerror(-rc));
+        for (size_t j = 0; j < i; j++)
+          libevdev_grab(keyboards[j].dev, LIBEVDEV_UNGRAB);
+        return rc;
+      }
+      keyboards[i].grabbed = true;
     }
 
-    bool down;
-    if (any_key_down(keyboard_fd, &down) < 0) {
-      fprintf(stderr, "EVIOCGKEY: %s\n", strerror(errno));
-      libevdev_grab(input, LIBEVDEV_UNGRAB);
-      return -1;
+    bool any_down = false;
+    for (size_t i = 0; i < count; i++) {
+      bool down = false;
+      if (any_key_down(keyboards[i].fd, &down) < 0) {
+        fprintf(stderr, "EVIOCGKEY: %s\n", strerror(errno));
+        for (size_t j = 0; j < count; j++) {
+          libevdev_grab(keyboards[j].dev, LIBEVDEV_UNGRAB);
+          keyboards[j].grabbed = false;
+        }
+        return -1;
+      }
+      if (down)
+        any_down = true;
     }
 
-    if (!down)
+    if (!any_down)
       return 0;
 
-    rc = libevdev_grab(input, LIBEVDEV_UNGRAB);
-    if (rc < 0) {
-      fprintf(stderr, "Could not release keyboard grab: %s\n", strerror(-rc));
-      return rc;
+    for (size_t i = 0; i < count; i++) {
+      rc = libevdev_grab(keyboards[i].dev, LIBEVDEV_UNGRAB);
+      keyboards[i].grabbed = false;
+      if (rc < 0) {
+        fprintf(stderr, "Could not release keyboard grab: %s\n", strerror(-rc));
+        return rc;
+      }
     }
   }
+}
+
+static int event_path_cmp(const void *a, const void *b) {
+  const char *const *pa = a;
+  const char *const *pb = b;
+  return strcmp(*pa, *pb);
+}
+
+static int discover_keyboards(struct keyboard_device **out, size_t *count_out) {
+  DIR *dir = opendir("/dev/input");
+  if (!dir) {
+    fprintf(stderr, "Could not open /dev/input: %s\n", strerror(errno));
+    return -1;
+  }
+
+  char *paths[256];
+  size_t path_count = 0;
+  struct dirent *ent;
+  while ((ent = readdir(dir)) != NULL) {
+    if (strncmp(ent->d_name, "event", 5) != 0)
+      continue;
+    if (path_count >= sizeof paths / sizeof paths[0])
+      break;
+    char path[64];
+    int n = snprintf(path, sizeof path, "/dev/input/%s", ent->d_name);
+    if (n < 0 || (size_t)n >= sizeof path)
+      continue;
+    paths[path_count] = strdup(path);
+    if (!paths[path_count])
+      continue;
+    path_count++;
+  }
+  closedir(dir);
+  qsort(paths, path_count, sizeof paths[0], event_path_cmp);
+
+  struct keyboard_device *keyboards = NULL;
+  size_t count = 0;
+  size_t cap = 0;
+
+  for (size_t i = 0; i < path_count; i++) {
+    int fd = open(paths[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+      free(paths[i]);
+      continue;
+    }
+
+    struct libevdev *dev = NULL;
+    int rc = libevdev_new_from_fd(fd, &dev);
+    if (rc < 0) {
+      close(fd);
+      free(paths[i]);
+      continue;
+    }
+
+    if (!is_keyboard_device(dev)) {
+      libevdev_free(dev);
+      close(fd);
+      free(paths[i]);
+      continue;
+    }
+
+    if (count == cap) {
+      size_t new_cap = cap ? cap * 2 : 4;
+      struct keyboard_device *next =
+          realloc(keyboards, new_cap * sizeof *next);
+      if (!next) {
+        libevdev_free(dev);
+        close(fd);
+        free(paths[i]);
+        break;
+      }
+      keyboards = next;
+      cap = new_cap;
+    }
+
+    keyboards[count].fd = fd;
+    keyboards[count].dev = dev;
+    keyboards[count].grabbed = false;
+    count++;
+    free(paths[i]);
+  }
+
+  if (count == 0) {
+    free(keyboards);
+    fprintf(stderr, "No keyboard input devices found in /dev/input\n");
+    return -1;
+  }
+
+  *out = keyboards;
+  *count_out = count;
+  return 0;
 }
 
 static bool execute_held_actions(const struct input_event *event,
@@ -536,8 +698,8 @@ static void input_state_destroy(struct input_state *state) {
   free(state);
 }
 
-int run_mode(const char *keyboard_device_path, mode_setup_fn setup,
-             mode_ready_fn ready, bool use_absolute_pointer) {
+int run_mode(mode_setup_fn setup, mode_ready_fn ready,
+             bool use_absolute_pointer) {
   struct input_state *state = calloc(1, sizeof *state);
   if (!state)
     return -1;
@@ -583,7 +745,7 @@ int run_mode(const char *keyboard_device_path, mode_setup_fn setup,
       fprintf(stderr, "Mode ready action failed\n");
   }
 
-  if (virtual_keyboard_override(keyboard_device_path, state) != 0)
+  if (virtual_keyboard_override(state) != 0)
     fprintf(stderr, "Could not initialize virtual device\n");
 
   if (use_absolute_pointer)
@@ -598,41 +760,31 @@ fail:
   return -1;
 }
 
-int virtual_keyboard_override(const char *physical_keyboard_device_path,
-                              struct input_state *state) {
-  int keyboard_fd =
-      open(physical_keyboard_device_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  if (keyboard_fd < 0) {
-    fprintf(stderr, "failed to open keyboard device\n");
-    return -1;
-  }
-
-  struct libevdev *input = NULL;
+int virtual_keyboard_override(struct input_state *state) {
+  struct keyboard_device *keyboards = NULL;
+  size_t keyboard_count = 0;
   int result = 0;
-  bool grabbed = false;
-  int rc = libevdev_new_from_fd(keyboard_fd, &input);
-  if (rc < 0) {
-    fprintf(stderr, "libevdev_new_from_fd: %s\n", strerror(-rc));
-    result = 1;
-    goto cleanup;
-  }
 
-  if (libevdev_enable_event_type(input, EV_REL) < 0 ||
-      libevdev_enable_event_code(input, EV_REL, REL_X, NULL) < 0 ||
-      libevdev_enable_event_code(input, EV_REL, REL_Y, NULL) < 0 ||
-      libevdev_enable_event_code(input, EV_REL, REL_WHEEL, NULL) < 0 ||
-      libevdev_enable_event_code(input, EV_REL, REL_HWHEEL, NULL) < 0 ||
-      libevdev_enable_event_code(input, EV_KEY, BTN_LEFT, NULL) < 0 ||
-      libevdev_enable_event_code(input, EV_KEY, BTN_RIGHT, NULL) < 0 ||
-      libevdev_enable_event_code(input, EV_KEY, BTN_MIDDLE, NULL) < 0 ||
-      libevdev_enable_property(input, INPUT_PROP_POINTER) < 0) {
+  if (discover_keyboards(&keyboards, &keyboard_count) < 0)
+    return -1;
+
+  struct libevdev *template_dev = keyboards[0].dev;
+  if (libevdev_enable_event_type(template_dev, EV_REL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_REL, REL_X, NULL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_REL, REL_Y, NULL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_REL, REL_WHEEL, NULL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_REL, REL_HWHEEL, NULL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_KEY, BTN_LEFT, NULL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_KEY, BTN_RIGHT, NULL) < 0 ||
+      libevdev_enable_event_code(template_dev, EV_KEY, BTN_MIDDLE, NULL) < 0 ||
+      libevdev_enable_property(template_dev, INPUT_PROP_POINTER) < 0) {
     fprintf(stderr, "Could not add mouse capabilities\n");
     result = 1;
     goto cleanup;
   }
 
-  rc = libevdev_uinput_create_from_device(input, LIBEVDEV_UINPUT_OPEN_MANAGED,
-                                          &virtual_device);
+  int rc = libevdev_uinput_create_from_device(
+      template_dev, LIBEVDEV_UINPUT_OPEN_MANAGED, &virtual_device);
   if (rc < 0) {
     fprintf(stderr, "Could not create uinput device: %s\n", strerror(-rc));
     result = 1;
@@ -643,52 +795,70 @@ int virtual_keyboard_override(const char *physical_keyboard_device_path,
   sigaction(SIGINT, &sa, NULL);
   sigaction(SIGTERM, &sa, NULL);
 
-  if (grab_keyboard(keyboard_fd, input) < 0) {
+  stopping = 0;
+  if (grab_keyboards(keyboards, keyboard_count) < 0) {
     result = -1;
     goto cleanup;
   }
-  grabbed = true;
 
-  struct pollfd pfd = {.fd = keyboard_fd, .events = POLLIN};
+  struct pollfd *pfds = calloc(keyboard_count, sizeof *pfds);
+  if (!pfds) {
+    result = -1;
+    goto cleanup;
+  }
+  for (size_t i = 0; i < keyboard_count; i++) {
+    pfds[i].fd = keyboards[i].fd;
+    pfds[i].events = POLLIN;
+  }
 
   while (!stopping) {
-    int pr = poll(&pfd, 1, 10);
+    int pr = poll(pfds, keyboard_count, 10);
     if (pr < 0 && errno != EINTR) {
       fprintf(stderr, "poll");
       break;
     }
 
-    if (pr > 0 && (pfd.revents & POLLIN)) {
-      unsigned int read_flags = LIBEVDEV_READ_FLAG_NORMAL;
-      for (;;) {
-        struct input_event ev;
-        rc = libevdev_next_event(input, read_flags, &ev);
-
-        if (rc == -EAGAIN) {
-          read_flags = LIBEVDEV_READ_FLAG_NORMAL;
-          break;
-        }
-        if (rc == LIBEVDEV_READ_STATUS_SYNC) {
-          read_flags = LIBEVDEV_READ_FLAG_SYNC;
+    if (pr > 0) {
+      for (size_t i = 0; i < keyboard_count && !stopping; i++) {
+        if (!(pfds[i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)))
           continue;
-        }
-        if (rc != LIBEVDEV_READ_STATUS_SUCCESS) {
-          fprintf(stderr, "Input read error (libevdev status %d)\n", rc);
+        if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+          fprintf(stderr, "Keyboard device disconnected or errored\n");
           stopping = 1;
           break;
         }
 
-        read_flags = LIBEVDEV_READ_FLAG_NORMAL;
-        if (handle_event(&ev, state) < 0) {
-          fprintf(stderr, "Could not forward input event\n");
-          stopping = 1;
-          break;
+        unsigned int read_flags = LIBEVDEV_READ_FLAG_NORMAL;
+        for (;;) {
+          struct input_event ev;
+          rc = libevdev_next_event(keyboards[i].dev, read_flags, &ev);
+
+          if (rc == -EAGAIN) {
+            break;
+          }
+          if (rc == LIBEVDEV_READ_STATUS_SYNC) {
+            read_flags = LIBEVDEV_READ_FLAG_SYNC;
+            if (handle_event(&ev, state) < 0) {
+              fprintf(stderr, "Could not forward input event\n");
+              stopping = 1;
+              break;
+            }
+            continue;
+          }
+          if (rc != LIBEVDEV_READ_STATUS_SUCCESS) {
+            fprintf(stderr, "Input read error (libevdev status %d)\n", rc);
+            stopping = 1;
+            break;
+          }
+
+          read_flags = LIBEVDEV_READ_FLAG_NORMAL;
+          if (handle_event(&ev, state) < 0) {
+            fprintf(stderr, "Could not forward input event\n");
+            stopping = 1;
+            break;
+          }
         }
       }
-    }
-    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-      fprintf(stderr, "Keyboard device disconnected or errored\n");
-      break;
     }
 
     if (held_actions(state) < 0) {
@@ -697,16 +867,16 @@ int virtual_keyboard_override(const char *physical_keyboard_device_path,
     }
   }
 
+  free(pfds);
+
 cleanup:
-  if (grabbed)
-    libevdev_grab(input, LIBEVDEV_UNGRAB);
+  for (size_t i = 0; i < keyboard_count; i++)
+    close_keyboard_device(&keyboards[i]);
+  free(keyboards);
   if (virtual_device) {
     libevdev_uinput_destroy(virtual_device);
     virtual_device = NULL;
   }
-  if (input)
-    libevdev_free(input);
-  close(keyboard_fd);
   return result;
 }
 

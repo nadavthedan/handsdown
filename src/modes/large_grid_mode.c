@@ -181,6 +181,4 @@ static int setup_grid_mode(struct input_state *state) {
   return 0;
 }
 
-int mode_grid_large(void) {
-  return run_mode("/dev/input/event3", setup_grid_mode, NULL, true);
-}
+int mode_grid_large(void) { return run_mode(setup_grid_mode, NULL, true); }
