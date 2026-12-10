@@ -85,6 +85,34 @@ static void focus_split(struct overlay_state *overlay, double min_x_percent,
     fprintf(stderr, "Could not move pointer to the focused split\n");
 }
 
+static void revert_split(struct overlay_state *overlay) {
+  if (overlay->rects->len <= 1) {
+    return;
+  }
+
+  pthread_mutex_lock(&overlay->scene_mutex);
+  overlay->rects->len--;
+  overlay->lines->len -= 2;
+
+  OverlayRect last_rect = overlay->rects->data[overlay->rects->len - 1];
+
+  double min_x_percent = last_rect.p.x_percent;
+  double min_y_percent = last_rect.p.y_percent;
+  double max_x_percent = min_x_percent + last_rect.width_percent;
+  double max_y_percent = min_y_percent + last_rect.height_percent;
+
+  move_text_to_latest_cross(overlay->texts, min_x_percent, min_y_percent,
+                            max_x_percent, max_y_percent);
+  pthread_mutex_unlock(&overlay->scene_mutex);
+  overlay_redraw();
+
+  double center_x_percent = middle(min_x_percent, max_x_percent);
+  double center_y_percent = middle(min_y_percent, max_y_percent);
+  if (pointer_input_move_to_overlay_percent(center_x_percent,
+                                            center_y_percent) < 0)
+    fprintf(stderr, "Could not move pointer to the focused split\n");
+}
+
 static int focus_quadrant(struct input_state *state, bool right, bool bottom) {
   struct overlay_state *overlay = state->overlay;
   OverlayRect last_rect = overlay->rects->data[overlay->rects->len - 1];
@@ -134,6 +162,12 @@ static int input_finish_action(struct input_state *state, void *ctx) {
   return 0;
 }
 
+static int revert_split_action(struct input_state *state, void *ctx) {
+  (void)ctx;
+  revert_split(state->overlay);
+  return 0;
+}
+
 static int grid_mode_ready(struct input_state *state) {
   (void)state;
   return pointer_input_move_to_overlay_percent(50.0, 50.0);
@@ -149,6 +183,7 @@ static int setup_grid_mode(struct input_state *state) {
       {KEY_ESC, 1, input_stop_action, NULL},
       {KEY_SPACE, 1, input_click_action, NULL},
       {KEY_ENTER, 1, input_finish_action, NULL},
+      {KEY_U, 1, revert_split_action, NULL},
   };
 
   for (size_t i = 0; i < sizeof macros / sizeof macros[0]; i++)

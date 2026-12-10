@@ -19,6 +19,13 @@
     a->data[a->len++] = value;                                                 \
     return 1;                                                                  \
   }                                                                            \
+  static inline int Name##_pop(Name *a, T *out) {                              \
+    if (a->len <= 0) {                                                         \
+      return -1;                                                               \
+    };                                                                         \
+    *out = a->data[--a->len];                                                  \
+    return 0;                                                                  \
+  }                                                                            \
   static inline void Name##_free(Name *a) {                                    \
     if (!a)                                                                    \
       return;                                                                  \
