@@ -99,7 +99,6 @@ static int focus_split_action(struct input_state *state, void *ctx) {
   const struct focus_cell *cell = ctx;
   int x_ind = cell->x_ind;
   int y_ind = cell->y_ind;
-  printf("THing happend x-%d,y-%d\n", x_ind, y_ind);
 
   OverlayRect last_rect =
       state->overlay->rects->data[state->overlay->rects->len - 1];
@@ -117,9 +116,6 @@ static int focus_split_action(struct input_state *state, void *ctx) {
   double new_max_x =
       min_x_percent + (x_ind + 1) * horizontal_cell_width_percent;
   double new_max_y = min_y_percent + (y_ind + 1) * vertical_cell_height_percent;
-
-  printf("x - min: %f, max: %f; y - min: %f, max: %f\n", new_min_x, new_max_x,
-         new_min_y, new_max_y);
 
   pthread_mutex_lock(&state->overlay->scene_mutex);
   create_grid_rect(state->overlay->rects, new_min_x, new_min_y, new_max_x,

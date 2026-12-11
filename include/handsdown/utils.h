@@ -35,4 +35,10 @@
 
 double middle(double a, double b);
 
+enum handsdown_modes {
+  FREE_MODE,
+  FOUR_WAY_GRID_MODE,
+  QWERTY_GRID_MODE,
+};
+
 #endif
