@@ -40,16 +40,16 @@ static void large_grid_create(OverlayLineArray *lines, double min_x_percent,
   double horizontal_cell_width = width / COLUMN_LENGTH;
   double vertical_cell_height = height / ROW_LENGTH;
 
-  for (double x = min_x_percent + horizontal_cell_width; x < width;
-       x += horizontal_cell_width) {
+  for (int column = 1; column < COLUMN_LENGTH; column++) {
+    double x = min_x_percent + column * horizontal_cell_width;
     OverlayLineArray_push(lines, (OverlayLine){{x, min_y_percent},
                                                {x, max_y_percent},
                                                1,
                                                {255, 255, 255, 1},
                                                {0, 0, 0, 1}});
   }
-  for (double y = min_y_percent + vertical_cell_height; y < height;
-       y += vertical_cell_height) {
+  for (int row = 1; row < ROW_LENGTH; row++) {
+    double y = min_y_percent + row * vertical_cell_height;
     OverlayLineArray_push(lines, (OverlayLine){{min_x_percent, y},
                                                {max_x_percent, y},
                                                1,
@@ -139,6 +139,38 @@ static int focus_split_action(struct input_state *state, void *ctx) {
   return 0;
 }
 
+static void revert_split(struct overlay_state *overlay) {
+  if (overlay->rects->len <= 1) {
+    return;
+  }
+
+  size_t split_line_count = (COLUMN_LENGTH - 1) + (ROW_LENGTH - 1);
+
+  pthread_mutex_lock(&overlay->scene_mutex);
+  overlay->rects->len--;
+  if (overlay->lines->len >= split_line_count)
+    overlay->lines->len -= split_line_count;
+  else
+    overlay->lines->len = 0;
+  OverlayRect last_rect = overlay->rects->data[overlay->rects->len - 1];
+
+  double min_x_percent = last_rect.p.x_percent;
+  double min_y_percent = last_rect.p.y_percent;
+  double max_x_percent = min_x_percent + last_rect.width_percent;
+  double max_y_percent = min_y_percent + last_rect.height_percent;
+
+  large_grid_move(overlay->texts, min_x_percent, min_y_percent, max_x_percent,
+                  max_y_percent);
+  pthread_mutex_unlock(&overlay->scene_mutex);
+  overlay_redraw();
+
+  double center_x_percent = middle(min_x_percent, max_x_percent);
+  double center_y_percent = middle(min_y_percent, max_y_percent);
+  if (pointer_input_move_to_overlay_percent(center_x_percent,
+                                            center_y_percent) < 0)
+    fprintf(stderr, "Could not move pointer to the focused split\n");
+}
+
 static int large_grid_macro_setup(MacroEventArray *macros) {
   static struct focus_cell cells[ROW_LENGTH][COLUMN_LENGTH];
 
@@ -159,10 +191,17 @@ static const ButtonEvent buttons[] = {
     {KEY_SPACE, BTN_LEFT},
 };
 
+static int revert_split_action(struct input_state *state, void *ctx) {
+  (void)ctx;
+  revert_split(state->overlay);
+  return 0;
+}
+
 static int setup_grid_mode(struct input_state *state) {
   static const MacroEvent macros[] = {
       {KEY_CAPSLOCK, 1, input_stop_action, NULL},
       {KEY_ESC, 1, input_stop_action, NULL},
+      {KEY_BACKSPACE, 1, revert_split_action, NULL},
   };
 
   for (size_t i = 0; i < sizeof macros / sizeof macros[0]; i++)
